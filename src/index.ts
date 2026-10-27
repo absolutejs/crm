@@ -187,3 +187,8 @@ export {
 } from "./auth/hubspotApp";
 export type { HubSpotAppContext } from "./auth/hubspotApp";
 export { exportCRMContacts } from "./contactExport";
+
+export {
+  classifyCRMExportFailure,
+  type CRMExportFailure,
+} from "./contactExportFailure";

@@ -5,6 +5,27 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Expose sanitized CRM export failure classification without provider bodies or credentials.",
+					"symbols": [
+						"classifyCRMExportFailure",
+						"CRMExportFailure"
+					]
+				},
+				{
+					"kind": "fixed",
+					"summary": "Preserve safe contact-export failure categories and original provider failures when duplicate verification also fails.",
+					"symbols": [
+						"exportCRMContacts"
+					]
+				}
+			],
+			"date": "2026-10-27",
+			"version": "0.0.10-alpha.12"
+		},
+		{
+			"changes": [
+				{
 					"kind": "changed",
 					"summary": "HubSpot webhook event ids are now a SHA-256 of the app, portal, subscription and event identifiers instead of hs:<eventId>. Deduplication keys stored before this release will not match new events. HubSpot privacy deletions are treated as deletes, and malformed entries in a batch are skipped instead of failing it."
 				},
