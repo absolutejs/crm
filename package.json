@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/crm",
-  "version": "0.0.10-alpha.12",
+  "version": "0.0.10-alpha.13",
   "description": "Multi-vendor CRM adapter framework for AbsoluteJS",
   "repository": {
     "type": "git",
@@ -12,7 +12,7 @@
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "license": "BSL-1.1",
+  "license": "BUSL-1.1",
   "author": "Alex Kahn",
   "type": "module",
   "files": [
