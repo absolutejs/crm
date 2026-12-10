@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/crm",
-  "version": "0.0.10-alpha.13",
+  "version": "0.0.10-alpha.14",
   "description": "Multi-vendor CRM adapter framework for AbsoluteJS",
   "repository": {
     "type": "git",
@@ -35,7 +35,7 @@
     "./manifest.json": "./dist/manifest.json"
   },
   "scripts": {
-    "build": "rm -rf dist && bun build src/index.ts src/manifest.ts --root ./src --outdir dist --target=bun --external @absolutejs/manifest --external '@absolutejs/manifest/*' --external @absolutejs/voice --external '@absolutejs/voice/*' --external @hubspot/api-client --external '@hubspot/api-client/*' --external @mondaydotcomorg/api --external '@mondaydotcomorg/api/*' --external @sinclair/typebox --external '@sinclair/typebox/*' --external jsforce --external 'jsforce/*' && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
+    "build": "rm -rf dist && bun build src/index.ts src/manifest.ts --root ./src --outdir dist --target=bun --external @absolutejs/manifest --external '@absolutejs/manifest/*' --external @absolutejs/voice --external '@absolutejs/voice/*' --external @hubspot/api-client --external '@hubspot/api-client/*' --external @mondaydotcomorg/api --external '@mondaydotcomorg/api/*' --external typebox --external 'typebox/*' --external jsforce --external 'jsforce/*' && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
     "config": "absolute config",
     "test": "bun test",
     "typecheck": "bun run tsc --noEmit",
@@ -55,7 +55,7 @@
     "elysia"
   ],
   "peerDependencies": {
-    "@absolutejs/voice": ">=0.0.22-beta.643 <0.1",
+    "@absolutejs/voice": ">=0.0.22-beta.685 <0.1",
     "@hubspot/api-client": ">=12 <15",
     "jsforce": ">=3 <4"
   },
@@ -71,9 +71,9 @@
     }
   },
   "devDependencies": {
-    "@absolutejs/absolute": "0.20.0-beta.0",
-    "@absolutejs/changelog": "^0.6.0",
-    "@absolutejs/voice": "0.0.22-beta.647",
+    "@absolutejs/absolute": "0.20.0-beta.492",
+    "@absolutejs/changelog": "^0.9.1",
+    "@absolutejs/voice": "0.0.22-beta.685",
     "@hubspot/api-client": "14.0.1",
     "@types/bun": "1.3.14",
     "drizzle-orm": "1.0.0-rc.4",
@@ -82,8 +82,8 @@
     "typescript": "5.9.3"
   },
   "dependencies": {
-    "@absolutejs/manifest": "0.9.0",
-    "@sinclair/typebox": "0.34.52"
+    "@absolutejs/manifest": "^0.10.0",
+    "typebox": "^1.4.8"
   },
   "absolutejs": {
     "manifestContract": 2
