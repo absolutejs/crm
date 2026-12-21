@@ -6,6 +6,7 @@ import type {
   CRMSyncQueue,
 } from "./index";
 import { fromJsonb } from "../stores/jsonb";
+import { tolerateConcurrentSetup } from "../stores/schemaSetup";
 
 export type CreatePostgresCRMSyncQueueOptions = {
   query: PostgresQueryRunner;
@@ -111,7 +112,7 @@ export const createPostgresCRMSyncQueue = async (
   const jobs = options.jobsTable ?? "crm_sync_jobs";
   const changes = options.changesTable ?? "crm_change_events";
   if (options.autoMigrate !== false) {
-    await ensureSchema(options.query, jobs, changes);
+    await ensureSchema(tolerateConcurrentSetup(options.query), jobs, changes);
   }
   const defaultMaxAttempts = options.defaultMaxAttempts ?? 3;
   const retryBackoff = options.retryBackoffMs ?? 5 * 60 * 1000;

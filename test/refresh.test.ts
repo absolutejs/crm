@@ -309,11 +309,10 @@ describe("the refresh lock", () => {
       const query = <T>(text: string, params: unknown[] = []) =>
         sql.unsafe(text, params) as Promise<T[]>;
       const tableName = `crm_tokens_${crypto.randomUUID().slice(0, 8)}`;
-      // Created one at a time: concurrent CREATE TABLE IF NOT EXISTS collide in
-      // Postgres's catalog.
-      const stores: CRMTokenStore[] = [];
-      for (let index = 0; index < 3; index += 1)
-        stores.push(await createPostgresCRMTokenStore({ query, tableName }));
+      // Started at once, as processes booting together on a fresh database.
+      const stores = await Promise.all(
+        [0, 1, 2].map(() => createPostgresCRMTokenStore({ query, tableName })),
+      );
       try {
         await racesAcrossProcesses(stores);
         const left = await query<{ count: string }>(
@@ -366,11 +365,16 @@ describe("Postgres stores keep JSON as JSON (CRM_TEST_POSTGRES_URL)", () => {
           "legacy",
         );
 
-        const queue = await createPostgresCRMSyncQueue({
-          changesTable: changes,
-          jobsTable: jobs,
-          query,
-        });
+        const [queue] = await Promise.all(
+          [0, 1, 2].map(() =>
+            createPostgresCRMSyncQueue({
+              changesTable: changes,
+              jobsTable: jobs,
+              query,
+            }),
+          ),
+        );
+        if (!queue) throw new Error("no queue");
         await queue.enqueue({
           idempotencyKey: "u1::pipedrive::contact::a",
           kind: "outbound.create",
@@ -386,10 +390,12 @@ describe("Postgres stores keep JSON as JSON (CRM_TEST_POSTGRES_URL)", () => {
         const [job] = await queue.list({ status: "pending" });
         expect(job?.payload.entityType).toBe("contact");
 
-        const localStore = await createPostgresCRMLocalEntityStore({
-          query,
-          tableName: entities,
-        });
+        const [localStore] = await Promise.all(
+          [0, 1, 2].map(() =>
+            createPostgresCRMLocalEntityStore({ query, tableName: entities }),
+          ),
+        );
+        if (!localStore) throw new Error("no local store");
         await localStore.put({
           data: { firstName: "Alex" },
           entityId: "c1",

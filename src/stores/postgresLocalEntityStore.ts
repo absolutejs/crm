@@ -6,6 +6,7 @@ import type {
   CRMLocalEntityStore,
 } from "./localEntityStore";
 import { fromJsonb } from "./jsonb";
+import { tolerateConcurrentSetup } from "./schemaSetup";
 
 export type CreatePostgresCRMLocalEntityStoreOptions = {
   query: PostgresQueryRunner;
@@ -75,7 +76,7 @@ export const createPostgresCRMLocalEntityStore = async (
 ): Promise<CRMLocalEntityStore> => {
   const table = options.tableName ?? "crm_local_entities";
   if (options.autoMigrate !== false) {
-    await ensureSchema(options.query, table);
+    await ensureSchema(tolerateConcurrentSetup(options.query), table);
   }
   const query = options.query;
 
