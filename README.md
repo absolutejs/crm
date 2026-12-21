@@ -47,6 +47,31 @@ const syncQueue = createInMemoryCRMSyncQueue();
 
 The package exports all eight adapter factories from its root, plus OAuth handlers, signed webhook receivers, in-memory and durable stores, reconciliation workers, and the voice CRM bridge.
 
+## Health checks
+
+`@absolutejs/crm/health` gives `@absolutejs/health` five described checks. All are for the team.
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createCRMHealthChecks } from "@absolutejs/crm/health";
+
+const checker = createHealthChecker({
+  checks: createCRMHealthChecks({ queue: { syncQueue } }),
+});
+```
+
+Nothing to wire: `createCRMRuntime`, `getCRMAdapterForUser`, the outbound worker, the reconciler and the webhook receiver record what they do. Wrap an adapter you build yourself with `watchCRMAdapter`. Each person connects their own CRM, so a refused token or missing permission warns rather than fails; a person who never connected doesn't count. No message holds a contact, deal, person or token.
+
+| Check          | Fails or warns when                                                                                                                                                                    |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crm_vendor`   | Calls to the connected CRMs fail. 3 in a row, or half of 5 or more, fails.                                                                                                             |
+| `crm_outbound` | Queued changes can't be written to the CRMs. With `queue`, also changes given up on after every retry, due changes nobody drained (is the worker running?) and leases nobody finished. |
+| `crm_inbound`  | Webhooks stop verifying or can't be read, or changes can't be applied locally; one forged webhook doesn't count. With `queue`, also inbound changes given up on or left waiting.       |
+| `crm_tokens`   | Connections can't refresh. The CRM refusing the app's client ID and secret fails at once; a person's expired grant warns.                                                              |
+| `crm_storage`  | The token store, sync queue or local entity store fails.                                                                                                                               |
+
+Options: `windowMs` (15 min), `failAfter` (3), `graceMs` (2 min), `queue` (`syncQueue`, `staleAfterMs` 15 min), `exclude`, `describe` and `group`. `@absolutejs/health` is an optional peer.
+
 ## Design
 
 - **Vendor SDK strategy is per-vendor**: Salesforce uses `jsforce`, HubSpot uses `@hubspot/api-client`, monday.com uses `@mondaydotcomorg/api` for the typed value. Pipedrive / Zoho / Attio / Close / GoHighLevel use raw fetch + handwritten types. All SDKs are in `optionalDependencies` and lazy-loaded inside the adapter file.

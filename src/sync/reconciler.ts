@@ -1,6 +1,12 @@
 import type { CRMLocalEntityRecord, CRMLocalEntityStore } from "../stores";
 import type { CRMEntityType, CRMVendor } from "../types";
-import type { CRMChangeEvent, CRMSyncJob, CRMSyncQueue } from "./index";
+import type {
+  CRMChangeEvent,
+  CRMSyncJob,
+  CRMSyncJobKind,
+  CRMSyncQueue,
+} from "./index";
+import { recordCRMFailure, watchCRM } from "../healthLog";
 
 export type CRMReconcileConflictResolution = {
   winner: "local" | "remote" | "merged";
@@ -90,7 +96,15 @@ export const createCRMReconciler = (options: CreateCRMReconcilerOptions) => {
     for (const listener of listeners) listener(event);
   };
 
-  const reconcileChange = async (
+  // Recorded for `@absolutejs/crm/health`.
+  const reconcileChange = (
+    event: CRMChangeEvent,
+  ): Promise<CRMReconcileResult> =>
+    watchCRM("inbound", `${event.vendor}:reconcile`, () =>
+      reconcileOnce(event),
+    );
+
+  const reconcileOnce = async (
     event: CRMChangeEvent,
   ): Promise<CRMReconcileResult> => {
     if (event.op === "delete") {
@@ -160,18 +174,30 @@ export const createCRMReconciler = (options: CreateCRMReconcilerOptions) => {
     return result;
   };
 
+  // Lease each due change, as the outbound worker does: one that fails is
+  // marked failed and retried on backoff until it dead-letters, so it can't
+  // block the changes queued behind it.
   const processPending = async (limit = 50): Promise<CRMReconcileResult[]> => {
-    const jobs = await options.syncQueue.list({ status: "pending" });
-    const inboundJobs = jobs
-      .filter((j) => j.kind === "inbound.change")
-      .slice(0, limit);
     const out: CRMReconcileResult[] = [];
-    for (const job of inboundJobs) {
+    for (let i = 0; i < limit; i += 1) {
+      const job = await options.syncQueue.claimNext(now(), INBOUND_JOB_KINDS);
+      if (!job) break;
       const change = jobToChangeEvent(job);
-      if (!change) continue;
-      const result = await reconcileChange(change);
-      await options.syncQueue.markCompleted(job.id);
-      out.push(result);
+      if (!change) {
+        await options.syncQueue.markCompleted(job.id);
+        continue;
+      }
+      try {
+        out.push(await reconcileChange(change));
+        await options.syncQueue.markCompleted(job.id);
+      } catch (error) {
+        if (job.attempts >= job.maxAttempts)
+          recordCRMFailure("inbound", `${job.vendor}:dead-letter`, error);
+        await options.syncQueue.markFailed(
+          job.id,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
     }
     return out;
   };
@@ -187,6 +213,8 @@ export const createCRMReconciler = (options: CreateCRMReconcilerOptions) => {
     },
   };
 };
+
+const INBOUND_JOB_KINDS: readonly CRMSyncJobKind[] = ["inbound.change"];
 
 const jobToChangeEvent = (job: CRMSyncJob): CRMChangeEvent | null => {
   if (job.kind !== "inbound.change") return null;
