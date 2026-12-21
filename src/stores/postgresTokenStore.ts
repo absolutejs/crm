@@ -5,6 +5,7 @@ import {
   type CRMRefreshLockOptions,
 } from "./refreshLock";
 import { fromJsonb } from "./jsonb";
+import { tolerateConcurrentSetup } from "./schemaSetup";
 
 export type PostgresQueryRunner = <T = unknown>(
   sql: string,
@@ -50,7 +51,7 @@ export const createPostgresCRMTokenStore = async (
 ): Promise<CRMTokenStore> => {
   const table = options.tableName ?? "crm_tokens";
   if (options.autoMigrate !== false) {
-    await ensureSchema(options.query, table);
+    await ensureSchema(tolerateConcurrentSetup(options.query), table);
   }
   const query = options.query;
   // Taking a free or expired lease is one atomic upsert: the row comes back
