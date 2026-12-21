@@ -30,6 +30,7 @@ import type {
   CRMSyncQueue,
 } from "./sync";
 import { createCRMOutboundWorker, createCRMReconciler } from "./sync";
+import { watchCRMAdapter, watchCRMCalls } from "./healthLog";
 
 export type CRMConflictResolution<T> =
   | { winner: "local"; entity: T }
@@ -70,6 +71,12 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
   const resolver = options.conflictResolver ?? remoteWinsResolver;
   const listeners = new Set<CRMRuntimeChangeListener>();
   const adapterCache = new Map<string, CRMAdapter>();
+  // The stores and every adapter are recorded for `@absolutejs/crm/health`.
+  const tokenStore = watchCRMCalls("storage", "tokens", options.tokenStore);
+  const syncQueue = watchCRMCalls("storage", "queue", options.syncQueue);
+  const localEntityStore =
+    options.localEntityStore &&
+    watchCRMCalls("storage", "local", options.localEntityStore);
 
   const adapterKey = (userId: string, vendor: CRMVendor) =>
     `${userId}::${vendor}`;
@@ -84,47 +91,49 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
     if (!factory) {
       throw new Error(`No CRM adapter registered for vendor: ${vendor}`);
     }
-    const record = await options.tokenStore.get(userId, vendor);
+    const record = await tokenStore.get(userId, vendor);
     if (!record) {
       throw new Error(
         `No token stored for user=${userId} vendor=${vendor}; complete OAuth flow first`,
       );
     }
-    const adapter = await factory({
-      accessToken: record.accessToken,
-      onTokenRefresh: async (next) => {
-        const updated: CRMTokenRecord = {
-          ...record,
-          accessToken: next.accessToken,
-          updatedAt: now(),
-          ...(next.refreshToken !== undefined
-            ? { refreshToken: next.refreshToken }
-            : {}),
-          ...(next.expiresAt !== undefined
-            ? { expiresAt: next.expiresAt }
-            : {}),
-        };
-        await options.tokenStore.put(updated);
-      },
-      ...(record.refreshToken !== undefined
-        ? { refreshToken: record.refreshToken }
-        : {}),
-      ...(record.expiresAt !== undefined
-        ? { expiresAt: record.expiresAt }
-        : {}),
-      ...(record.context?.instanceUrl !== undefined
-        ? { instanceUrl: record.context.instanceUrl }
-        : {}),
-      ...(record.context?.apiDomain !== undefined
-        ? { apiDomain: record.context.apiDomain }
-        : {}),
-      ...(record.context?.region !== undefined
-        ? { region: record.context.region }
-        : {}),
-      ...(record.context?.subAccountId !== undefined
-        ? { subAccountId: record.context.subAccountId }
-        : {}),
-    });
+    const adapter = watchCRMAdapter(
+      await factory({
+        accessToken: record.accessToken,
+        onTokenRefresh: async (next) => {
+          const updated: CRMTokenRecord = {
+            ...record,
+            accessToken: next.accessToken,
+            updatedAt: now(),
+            ...(next.refreshToken !== undefined
+              ? { refreshToken: next.refreshToken }
+              : {}),
+            ...(next.expiresAt !== undefined
+              ? { expiresAt: next.expiresAt }
+              : {}),
+          };
+          await tokenStore.put(updated);
+        },
+        ...(record.refreshToken !== undefined
+          ? { refreshToken: record.refreshToken }
+          : {}),
+        ...(record.expiresAt !== undefined
+          ? { expiresAt: record.expiresAt }
+          : {}),
+        ...(record.context?.instanceUrl !== undefined
+          ? { instanceUrl: record.context.instanceUrl }
+          : {}),
+        ...(record.context?.apiDomain !== undefined
+          ? { apiDomain: record.context.apiDomain }
+          : {}),
+        ...(record.context?.region !== undefined
+          ? { region: record.context.region }
+          : {}),
+        ...(record.context?.subAccountId !== undefined
+          ? { subAccountId: record.context.subAccountId }
+          : {}),
+      }),
+    );
     adapterCache.set(adapterKey(userId, vendor), adapter);
     return adapter;
   };
@@ -140,16 +149,16 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
     for (const listener of listeners) listener({ change, type: "inbound" });
   };
 
-  options.syncQueue.subscribe?.((job) => {
+  syncQueue.subscribe?.((job) => {
     if (job.status === "completed" || job.status === "dead-letter") {
       notifyOutbound(job);
     }
   });
 
-  const reconciler: CRMReconciler | null = options.localEntityStore
+  const reconciler: CRMReconciler | null = localEntityStore
     ? createCRMReconciler({
-        localStore: options.localEntityStore,
-        syncQueue: options.syncQueue,
+        localStore: localEntityStore,
+        syncQueue: syncQueue,
         ...(options.reconcileResolver !== undefined
           ? { conflictResolver: options.reconcileResolver }
           : {}),
@@ -166,7 +175,7 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
     entityId: string,
     data: Record<string, unknown>,
   ) => {
-    if (!options.localEntityStore) return;
+    if (!localEntityStore) return;
     const record: CRMLocalEntityRecord = {
       data,
       entityId,
@@ -176,7 +185,7 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
       vendor,
       vendorUpdatedAt: now(),
     };
-    await options.localEntityStore.put(record);
+    await localEntityStore.put(record);
   };
 
   const removeLocalEntity = async (
@@ -184,8 +193,8 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
     entityType: CRMEntityType,
     entityId: string,
   ) => {
-    if (!options.localEntityStore) return;
-    await options.localEntityStore.remove(vendor, entityType, entityId);
+    if (!localEntityStore) return;
+    await localEntityStore.remove(vendor, entityType, entityId);
   };
 
   const mirrorLocalEntity = async (mirror: CRMOutboundLocalMirror) => {
@@ -209,7 +218,7 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
     mirrorLocalEntity,
     now,
     resolveAdapter: adapterFor,
-    syncQueue: options.syncQueue,
+    syncQueue: syncQueue,
   });
 
   // Build a correctly-narrowed delete payload (entity carries only the id) for
@@ -278,7 +287,7 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
       vendor: CRMVendor,
       input: Omit<CRMContact, "id" | "vendor">,
     ) {
-      return options.syncQueue.enqueue({
+      return syncQueue.enqueue({
         idempotencyKey: `${userId}::${vendor}::contact::${input.emails[0]?.address ?? input.phones[0]?.number ?? Math.random()}`,
         kind: "outbound.create",
         maxAttempts: 3,
@@ -295,7 +304,7 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
       enqueueOptions?: { idempotencyKey?: string; maxAttempts?: number },
     ) {
       const entityId = payload.entity.id;
-      return options.syncQueue.enqueue({
+      return syncQueue.enqueue({
         idempotencyKey:
           enqueueOptions?.idempotencyKey ??
           `${userId}::${vendor}::${payload.entityType}::update::${entityId ?? Math.random()}::${now()}`,
@@ -314,7 +323,7 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
       entityId: string,
       enqueueOptions?: { idempotencyKey?: string; maxAttempts?: number },
     ) {
-      return options.syncQueue.enqueue({
+      return syncQueue.enqueue({
         idempotencyKey:
           enqueueOptions?.idempotencyKey ??
           `${userId}::${vendor}::${entityType}::delete::${entityId}`,
@@ -332,7 +341,7 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
       activity: Omit<CRMActivity, "id" | "vendor">,
       enqueueOptions?: { idempotencyKey?: string; maxAttempts?: number },
     ) {
-      return options.syncQueue.enqueue({
+      return syncQueue.enqueue({
         idempotencyKey:
           enqueueOptions?.idempotencyKey ??
           `${userId}::${vendor}::activity::${now()}::${Math.random()}`,
@@ -690,10 +699,10 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
       return (await adapterFor(userId, vendor)).listPipelines();
     },
     get isBidirectional() {
-      return options.localEntityStore !== undefined;
+      return localEntityStore !== undefined;
     },
     invalidateAdapter,
-    localEntityStore: options.localEntityStore ?? null,
+    localEntityStore: localEntityStore ?? null,
     async processInboundChanges(limit?: number) {
       if (!reconciler) {
         throw new Error(
@@ -704,7 +713,7 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
     },
     reconciler,
     async recordInboundChange(event: CRMChangeEvent) {
-      await options.syncQueue.recordChange(event);
+      await syncQueue.recordChange(event);
       notifyInbound(event);
       if (reconciler) {
         await reconciler.reconcileChange(event);
@@ -717,8 +726,8 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
         listeners.delete(listener);
       };
     },
-    syncQueue: options.syncQueue,
-    tokenStore: options.tokenStore,
+    syncQueue,
+    tokenStore,
   };
 };
 

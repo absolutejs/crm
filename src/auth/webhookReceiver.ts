@@ -1,3 +1,4 @@
+import { recordCRMProblem, watchCRM } from "../healthLog";
 import type { CRMChangeEvent } from "../sync";
 import type { CRMVendor } from "../types";
 
@@ -62,7 +63,10 @@ export const createCRMWebhookReceiver = (
       rawBody: invocation.rawBody,
       ...(cfg.signingSecret !== undefined ? { secret: cfg.signingSecret } : {}),
     });
+    // Recorded for `@absolutejs/crm/health`.
+    const key = `${invocation.vendor}:webhook`;
     if (!verified) {
+      recordCRMProblem("inbound", key, "signature");
       await options.onVerificationFailed?.({
         headers: invocation.headers,
         rawBody: invocation.rawBody,
@@ -75,17 +79,21 @@ export const createCRMWebhookReceiver = (
       parsed =
         invocation.rawBody.length > 0 ? JSON.parse(invocation.rawBody) : null;
     } catch {
+      recordCRMProblem("inbound", key, "invalid");
       return { ok: false, reason: "parse-error" };
     }
-    const events = await cfg.normalize({
-      headers: invocation.headers,
-      parsed,
-      rawBody: invocation.rawBody,
-      receivedAtMs: now(),
+    const events = await watchCRM("inbound", key, async () => {
+      const normalized = await cfg.normalize({
+        headers: invocation.headers,
+        parsed,
+        rawBody: invocation.rawBody,
+        receivedAtMs: now(),
+      });
+      for (const event of normalized) {
+        await options.onChangeEvent(event);
+      }
+      return normalized;
     });
-    for (const event of events) {
-      await options.onChangeEvent(event);
-    }
     return { events, ok: true };
   };
 

@@ -1,3 +1,10 @@
+import {
+  recordCRMFailure,
+  recordCRMSuccess,
+  refreshFailureKind,
+  watchCRMAdapter,
+  watchCRMCalls,
+} from "../healthLog";
 import type {
   CRMTokenStore,
   CRMTokenRecord,
@@ -46,7 +53,10 @@ export const getCRMAdapterForUser = async (
   if (!factory) {
     throw new Error(`No CRM adapter registered for vendor: ${options.vendor}`);
   }
-  const initial = await options.tokenStore.get(options.userId, options.vendor);
+  // The token store, refreshes and the adapter are recorded for
+  // `@absolutejs/crm/health`.
+  const tokenStore = watchCRMCalls("storage", "tokens", options.tokenStore);
+  const initial = await tokenStore.get(options.userId, options.vendor);
   if (!initial) {
     throw new Error(
       `No token stored for user=${options.userId} vendor=${options.vendor}; complete OAuth flow first`,
@@ -61,11 +71,24 @@ export const getCRMAdapterForUser = async (
     options.refreshOAuth !== undefined;
 
   if (needsRefresh && options.refreshOAuth && record.refreshToken) {
-    const refreshed = await options.refreshOAuth({
-      currentRecord: record,
-      refreshToken: record.refreshToken,
-      vendor: options.vendor,
-    });
+    const refreshOAuth = options.refreshOAuth;
+    const current = record;
+    const refreshToken = record.refreshToken;
+    const key = `${options.vendor}:refresh`;
+    const refreshed = await (async () => {
+      try {
+        const next = await refreshOAuth({
+          currentRecord: current,
+          refreshToken,
+          vendor: options.vendor,
+        });
+        recordCRMSuccess("tokens", key);
+        return next;
+      } catch (error) {
+        recordCRMFailure("tokens", key, error, refreshFailureKind(error));
+        throw error;
+      }
+    })();
     const mergedContext: CRMVendorTokenContext | undefined =
       refreshed.context || record.context
         ? {
@@ -85,7 +108,7 @@ export const getCRMAdapterForUser = async (
         ? { expiresAt: refreshed.expiresAt }
         : {}),
     };
-    await options.tokenStore.put(record);
+    await tokenStore.put(record);
   }
 
   const factoryInput: CRMAdapterFactoryInput = {
@@ -111,7 +134,7 @@ export const getCRMAdapterForUser = async (
             ? { expiresAt: current.expiresAt }
             : {}),
       };
-      await options.tokenStore.put(updated);
+      await tokenStore.put(updated);
       record = updated;
     },
     ...(record.refreshToken !== undefined
@@ -131,5 +154,5 @@ export const getCRMAdapterForUser = async (
       ? { subAccountId: record.context.subAccountId }
       : {}),
   };
-  return factory(factoryInput);
+  return watchCRMAdapter(await factory(factoryInput));
 };

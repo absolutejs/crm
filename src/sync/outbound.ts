@@ -1,3 +1,4 @@
+import { recordCRMFailure, recordCRMSuccess } from "../healthLog";
 import type { CRMAdapter, CRMEntityType, CRMVendor } from "../types";
 import type {
   CRMSyncEntityPayload,
@@ -532,11 +533,13 @@ export const createCRMOutboundWorker = (
       const exec = await execute(adapter, job);
       if (exec.status === "skipped") {
         await options.syncQueue.markCompleted(job.id);
+        recordCRMSuccess("outbound", `${job.vendor}:${job.kind}`);
         emit({ job, reason: exec.reason, type: "skipped-unsupported" });
         return { action: "skipped-unsupported", job, reason: exec.reason };
       }
       if (exec.mirror) await applyMirror(job.vendor, exec.mirror);
       await options.syncQueue.markCompleted(job.id, exec.resultEntityId);
+      recordCRMSuccess("outbound", `${job.vendor}:${job.kind}`);
       emit({
         job,
         type: "completed",
@@ -553,6 +556,11 @@ export const createCRMOutboundWorker = (
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // Recorded for `@absolutejs/crm/health`; the last attempt is the change
+      // given up on, so it is recorded as such.
+      recordCRMFailure("outbound", `${job.vendor}:${job.kind}`, error);
+      if (job.attempts >= job.maxAttempts)
+        recordCRMFailure("outbound", `${job.vendor}:dead-letter`, error);
       await options.syncQueue.markFailed(job.id, message);
       emit({ error: message, job, type: "failed" });
       return { action: "failed", error: message, job };
