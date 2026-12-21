@@ -25,7 +25,26 @@ export type CRMTokenStore = {
   remove(userId: string, vendor: CRMVendor): Promise<boolean>;
   listVendorsForUser(userId: string): Promise<CRMVendor[]>;
   listUsersForVendor?(vendor: CRMVendor): Promise<string[]>;
+  /**
+   * Run `task` holding this connection's refresh lock, so only one process
+   * refreshes a token at a time. Some CRMs void the old refresh token on each
+   * refresh: two processes refreshing at once would leave one holding a
+   * voided token, and the person would have to reconnect. Optional; every
+   * store here has it.
+   */
+  withRefreshLock?<Result>(
+    userId: string,
+    vendor: CRMVendor,
+    task: () => Promise<Result>,
+  ): Promise<Result>;
 };
+
+export {
+  CRMRefreshLockTimeoutError,
+  createLeaseRefreshLock,
+  type CRMRefreshLease,
+  type CRMRefreshLockOptions,
+} from "./refreshLock";
 
 export { createInMemoryCRMTokenStore } from "./inMemoryTokenStore";
 export type { CreateInMemoryCRMTokenStoreOptions } from "./inMemoryTokenStore";

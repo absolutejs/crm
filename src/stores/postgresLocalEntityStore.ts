@@ -5,6 +5,7 @@ import type {
   CRMLocalEntityRecord,
   CRMLocalEntityStore,
 } from "./localEntityStore";
+import { fromJsonb } from "./jsonb";
 
 export type CreatePostgresCRMLocalEntityStoreOptions = {
   query: PostgresQueryRunner;
@@ -57,7 +58,7 @@ const rowToRecord = (row: Row): CRMLocalEntityRecord => {
   const vendorUpdatedAt = toNumber(row.vendor_updated_at);
   const lastReconciledAt = toNumber(row.last_reconciled_at);
   return {
-    data: row.data_json,
+    data: fromJsonb<Record<string, unknown>>(row.data_json),
     entityId: row.entity_id,
     entityType: row.entity_type as CRMEntityType,
     localUpdatedAt: Number(row.local_updated_at),
@@ -111,7 +112,7 @@ export const createPostgresCRMLocalEntityStore = async (
         `INSERT INTO ${table}
           (vendor, entity_type, entity_id, data_json, origin,
            vendor_updated_at, local_updated_at, last_reconciled_at, version)
-         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, 1)
+         VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7, $8, 1)
          ON CONFLICT (vendor, entity_type, entity_id) DO UPDATE SET
            data_json = EXCLUDED.data_json,
            origin = EXCLUDED.origin,

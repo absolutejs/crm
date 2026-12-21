@@ -359,12 +359,12 @@ export const createCRMHealthChecks = (options: CRMHealthOptions = {}) => {
     "crm_tokens",
     {
       summary:
-        "CRM connections can't refresh their tokens. The CRM refusing the app's client ID and secret fails at once; a person's refused refresh token warns.",
+        "New CRM connections can't be saved (the CRM's answer has no token), or connections can't refresh. The CRM refusing the app's client ID and secret fails at once; a person's refused refresh token, or a wait for another process's refresh that runs out, warns.",
       title: "CRM connections",
     },
     () =>
       judge("tokens", {
-        failed: "Refreshing a CRM connection failed",
+        failed: "Saving or refreshing a CRM connection failed",
         working: "CRM connections refresh",
       }),
   );

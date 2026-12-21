@@ -1,5 +1,6 @@
 import type { CRMVendor } from "../types";
 import type { CRMTokenRecord, CRMTokenStore } from "./index";
+import { createLocalRefreshLock } from "./refreshLock";
 
 export type CreateInMemoryCRMTokenStoreOptions = {
   seed?: CRMTokenRecord[];
@@ -17,6 +18,8 @@ export const createInMemoryCRMTokenStore = (
   options: CreateInMemoryCRMTokenStoreOptions = {},
 ): CRMTokenStore => {
   const store = new Map<string, CRMTokenRecord>();
+  // One process holds this store, so refreshes only queue in it.
+  const lock = createLocalRefreshLock();
   for (const record of options.seed ?? []) {
     store.set(keyFor(record.userId, record.vendor), cloneRecord(record));
   }
@@ -45,6 +48,9 @@ export const createInMemoryCRMTokenStore = (
     },
     async remove(userId, vendor) {
       return store.delete(keyFor(userId, vendor));
+    },
+    withRefreshLock(userId, vendor, task) {
+      return lock(keyFor(userId, vendor), task);
     },
   };
 };

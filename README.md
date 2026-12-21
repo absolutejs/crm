@@ -47,6 +47,22 @@ const syncQueue = createInMemoryCRMSyncQueue();
 
 The package exports all eight adapter factories from its root, plus OAuth handlers, signed webhook receivers, in-memory and durable stores, reconciliation workers, and the voice CRM bridge.
 
+## Token refresh
+
+Pass `refreshOAuth` (from `createCRMRefreshOAuth`) to `createCRMRuntime` and each person's token is refreshed when it nears expiry (`refreshSkewMs`, default 60 s), and when a CRM refuses it early: the token is refreshed and the call made once more. A refused token means the CRM never ran the request, so the retry can't duplicate a write. Without `refreshOAuth`, adapters use the stored token as it is.
+
+Some CRMs void the old refresh token on every refresh, so two processes refreshing one connection at once would leave one holding a voided token. Every token store holds a refresh lock (`withRefreshLock`): the refresh runs under it and reads the token again first, so a token another process just refreshed is used, not refreshed again. The SQLite and Postgres stores keep the lock's lease in `<tableName>_locks`, and Redis under `<keyPrefix>:refresh-lock:`. A lease expires on its own (30 s), so a process that dies holding it can't block refreshes; `refreshLock: { ttlMs, waitMs }` changes that. With `autoMigrate: false`, create the Postgres table yourself:
+
+```sql
+CREATE TABLE crm_tokens_locks (
+  lock_key TEXT PRIMARY KEY,
+  holder TEXT NOT NULL,
+  expires_at BIGINT NOT NULL
+);
+```
+
+The Redis lock sets with `"PX", ms, "NX"`, as ioredis and Bun's `RedisClient` take them; wrap a client that takes options another way, such as node-redis. A store of your own can implement `withRefreshLock` with `createLeaseRefreshLock`.
+
 ## Health checks
 
 `@absolutejs/crm/health` gives `@absolutejs/health` five described checks. All are for the team.
@@ -67,7 +83,7 @@ Nothing to wire: `createCRMRuntime`, `getCRMAdapterForUser`, the outbound worker
 | `crm_vendor`   | Calls to the connected CRMs fail. 3 in a row, or half of 5 or more, fails.                                                                                                             |
 | `crm_outbound` | Queued changes can't be written to the CRMs. With `queue`, also changes given up on after every retry, due changes nobody drained (is the worker running?) and leases nobody finished. |
 | `crm_inbound`  | Webhooks stop verifying or can't be read, or changes can't be applied locally; one forged webhook doesn't count. With `queue`, also inbound changes given up on or left waiting.       |
-| `crm_tokens`   | Connections can't refresh. The CRM refusing the app's client ID and secret fails at once; a person's expired grant warns.                                                              |
+| `crm_tokens`   | New connections can't be saved, or connections can't refresh. The CRM refusing the app's client ID and secret fails at once; a person's expired grant warns.                           |
 | `crm_storage`  | The token store, sync queue or local entity store fails.                                                                                                                               |
 
 Options: `windowMs` (15 min), `failAfter` (3), `graceMs` (2 min), `queue` (`syncQueue`, `staleAfterMs` 15 min), `exclude`, `describe` and `group`. `@absolutejs/health` is an optional peer.

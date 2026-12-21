@@ -33,7 +33,10 @@ export {
   createRedisCRMTokenStore,
   createSqliteCRMLocalEntityStore,
   createSqliteCRMTokenStore,
+  createLeaseRefreshLock,
+  CRMRefreshLockTimeoutError,
 } from "./stores";
+export type { CRMRefreshLease, CRMRefreshLockOptions } from "./stores";
 export type {
   CreateInMemoryCRMLocalEntityStoreOptions,
   CreateInMemoryCRMTokenStoreOptions,

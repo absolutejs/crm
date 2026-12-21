@@ -30,7 +30,11 @@ import type {
   CRMSyncQueue,
 } from "./sync";
 import { createCRMOutboundWorker, createCRMReconciler } from "./sync";
-import { watchCRMAdapter, watchCRMCalls } from "./healthLog";
+import { crmFailureKind, watchCRMCalls } from "./healthLog";
+import {
+  resolveCRMAdapter,
+  type CRMRefreshOAuth,
+} from "./auth/getCRMAdapterForUser";
 
 export type CRMConflictResolution<T> =
   | { winner: "local"; entity: T }
@@ -53,6 +57,14 @@ export type CRMRuntimeOptions = {
   localEntityStore?: CRMLocalEntityStore;
   reconcileResolver?: CRMReconcileConflictResolver;
   echoSuppressionWindowMs?: number;
+  /**
+   * Refresh a person's token when it nears expiry or the CRM refuses it
+   * (`createCRMRefreshOAuth`). Without it, adapters use the stored token as
+   * it is.
+   */
+  refreshOAuth?: CRMRefreshOAuth;
+  /** How long before expiry a token is refreshed. Default 60 s. */
+  refreshSkewMs?: number;
 };
 
 export type CRMRuntimeChangeListener = (
@@ -70,7 +82,10 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
   const now = options.now ?? (() => Date.now());
   const resolver = options.conflictResolver ?? remoteWinsResolver;
   const listeners = new Set<CRMRuntimeChangeListener>();
-  const adapterCache = new Map<string, CRMAdapter>();
+  const adapterCache = new Map<
+    string,
+    { adapter: CRMAdapter; record: CRMTokenRecord }
+  >();
   // The stores and every adapter are recorded for `@absolutejs/crm/health`.
   const tokenStore = watchCRMCalls("storage", "tokens", options.tokenStore);
   const syncQueue = watchCRMCalls("storage", "queue", options.syncQueue);
@@ -81,61 +96,83 @@ export const createCRMRuntime = (options: CRMRuntimeOptions) => {
   const adapterKey = (userId: string, vendor: CRMVendor) =>
     `${userId}::${vendor}`;
 
+  type CachedAdapter = { adapter: CRMAdapter; record: CRMTokenRecord };
+  const skew = options.refreshSkewMs ?? 60_000;
+
+  const resolve = async (
+    userId: string,
+    vendor: CRMVendor,
+    refusedAccessToken?: string,
+  ): Promise<CachedAdapter> => {
+    const resolved = await resolveCRMAdapter({
+      adapters: options.adapters,
+      now,
+      refreshSkewMs: skew,
+      tokenStore,
+      userId,
+      vendor,
+      ...(options.refreshOAuth ? { refreshOAuth: options.refreshOAuth } : {}),
+      ...(refusedAccessToken !== undefined ? { refusedAccessToken } : {}),
+    });
+    adapterCache.set(adapterKey(userId, vendor), resolved);
+    return resolved;
+  };
+
+  /* A cached adapter whose token nears expiry is built again, refreshing the
+   * token first. */
+  const current = async (userId: string, vendor: CRMVendor) => {
+    const cached = adapterCache.get(adapterKey(userId, vendor));
+    const expiring =
+      cached?.record.expiresAt !== undefined &&
+      cached.record.expiresAt - skew <= now() &&
+      options.refreshOAuth !== undefined;
+    return cached && !expiring ? cached : resolve(userId, vendor);
+  };
+
+  /*
+   * Every call goes to the person's current adapter. When the CRM refuses the
+   * token (revoked early, or a CRM that never said when it expires), the
+   * token is refreshed and the call made once more: a refused token means the
+   * CRM never ran the request, so the retry can't duplicate a write.
+   */
   const adapterFor = async (
     userId: string,
     vendor: CRMVendor,
   ): Promise<CRMAdapter> => {
-    const cached = adapterCache.get(adapterKey(userId, vendor));
-    if (cached) return cached;
-    const factory = options.adapters[vendor];
-    if (!factory) {
-      throw new Error(`No CRM adapter registered for vendor: ${vendor}`);
-    }
-    const record = await tokenStore.get(userId, vendor);
-    if (!record) {
-      throw new Error(
-        `No token stored for user=${userId} vendor=${vendor}; complete OAuth flow first`,
-      );
-    }
-    const adapter = watchCRMAdapter(
-      await factory({
-        accessToken: record.accessToken,
-        onTokenRefresh: async (next) => {
-          const updated: CRMTokenRecord = {
-            ...record,
-            accessToken: next.accessToken,
-            updatedAt: now(),
-            ...(next.refreshToken !== undefined
-              ? { refreshToken: next.refreshToken }
-              : {}),
-            ...(next.expiresAt !== undefined
-              ? { expiresAt: next.expiresAt }
-              : {}),
+    const first = await current(userId, vendor);
+    return new Proxy(first.adapter, {
+      get: (_target, property) => {
+        const value: unknown = Reflect.get(first.adapter, property);
+        if (typeof value !== "function") return value;
+        return async (...args: unknown[]) => {
+          const used = await current(userId, vendor);
+          const call = (adapter: CRMAdapter): unknown => {
+            const method: unknown = Reflect.get(adapter, property);
+            if (typeof method !== "function")
+              throw new Error(`${vendor} adapter has no ${String(property)}`);
+            return Reflect.apply(method, adapter, args);
           };
-          await tokenStore.put(updated);
-        },
-        ...(record.refreshToken !== undefined
-          ? { refreshToken: record.refreshToken }
-          : {}),
-        ...(record.expiresAt !== undefined
-          ? { expiresAt: record.expiresAt }
-          : {}),
-        ...(record.context?.instanceUrl !== undefined
-          ? { instanceUrl: record.context.instanceUrl }
-          : {}),
-        ...(record.context?.apiDomain !== undefined
-          ? { apiDomain: record.context.apiDomain }
-          : {}),
-        ...(record.context?.region !== undefined
-          ? { region: record.context.region }
-          : {}),
-        ...(record.context?.subAccountId !== undefined
-          ? { subAccountId: record.context.subAccountId }
-          : {}),
-      }),
-    );
-    adapterCache.set(adapterKey(userId, vendor), adapter);
-    return adapter;
+          try {
+            return await call(used.adapter);
+          } catch (error) {
+            if (
+              !options.refreshOAuth ||
+              used.record.refreshToken === undefined ||
+              crmFailureKind(error) !== "credentials"
+            )
+              throw error;
+            const renewed = await resolve(
+              userId,
+              vendor,
+              used.record.accessToken,
+            );
+            if (renewed.record.accessToken === used.record.accessToken)
+              throw error;
+            return call(renewed.adapter);
+          }
+        };
+      },
+    });
   };
 
   const invalidateAdapter = (userId: string, vendor: CRMVendor) => {

@@ -5,6 +5,56 @@
 		{
 			"changes": [
 				{
+					"detail": "`createCRMOAuthHandler`'s `persist` refuses a token response without an `access_token` instead of saving a connection with no token, which failed every call after it. A refresh that answers without one keeps the stored token and throws. Both are recorded for the connections health check, as is each connection saved.",
+					"kind": "fixed",
+					"summary": "A connection or refresh without a token is refused, not saved",
+					"symbols": [
+						"createCRMOAuthHandler",
+						"getCRMAdapterForUser"
+					]
+				},
+				{
+					"detail": "With Bun's SQL or postgres.js, the Postgres token store, sync queue and local entity store saved each record as a JSON string inside the JSONB column and read it back as a string, so every field read as undefined: an adapter got no access token, a queued job no payload. Writes now cast through text so every driver stores the object, and reads unwrap rows saved the old way, so existing data works without a migration.",
+					"kind": "fixed",
+					"summary": "Postgres stores read their records back with Bun's SQL and postgres.js",
+					"symbols": [
+						"createPostgresCRMTokenStore",
+						"createPostgresCRMSyncQueue",
+						"createPostgresCRMLocalEntityStore"
+					]
+				},
+				{
+					"detail": "Token stores have `withRefreshLock`, and every store here implements it: in memory, refreshes queue; SQLite and Postgres keep a lease in a `<tableName>_locks` table (created with the schema; with Postgres `autoMigrate: false`, create it yourself, see the README); Redis takes the lease with `SET … PX … NX`. A refresh runs under the lock and reads the token again first, so a token another process just refreshed is used rather than refreshed twice, which on CRMs that rotate refresh tokens would void one and force the person to reconnect. Leases expire on their own (30 s by default; `refreshLock: { ttlMs, waitMs }`). `createLeaseRefreshLock` builds the lock for a store of your own; `CRMRefreshLockTimeoutError` is thrown when a wait runs out, and the connections health check warns.",
+					"kind": "added",
+					"summary": "One refresh per connection at a time, across processes",
+					"symbols": [
+						"CRMTokenStore",
+						"createLeaseRefreshLock",
+						"CRMRefreshLockTimeoutError",
+						"CRMRefreshLease",
+						"CRMRefreshLockOptions",
+						"RedisLikeClient",
+						"CreateSqliteCRMTokenStoreOptions",
+						"CreatePostgresCRMTokenStoreOptions",
+						"CreateRedisCRMTokenStoreOptions"
+					]
+				},
+				{
+					"detail": "`createCRMRuntime` takes `refreshOAuth` and `refreshSkewMs`. Before, the runtime built adapters from the stored token and cached them for good, so a token that expired stayed expired. Now a token near expiry is refreshed and its adapter rebuilt, and when a CRM refuses a token early the runtime refreshes it and makes the call once more (a refused token means the request never ran, so the retry can't duplicate a write). Adapters are built through `getCRMAdapterForUser`, so the runtime and direct callers refresh the same way. Without `refreshOAuth`, nothing changes.",
+					"kind": "added",
+					"summary": "The runtime refreshes expiring and refused tokens",
+					"symbols": [
+						"createCRMRuntime",
+						"CRMRuntimeOptions"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.0.10-alpha.16"
+		},
+		{
+			"changes": [
+				{
 					"detail": "`@absolutejs/crm/health` exports `createCRMHealthChecks` for `@absolutejs/health`: five described checks covering calls to the connected CRMs, outbound sync, inbound webhooks and reconciliation (one forged webhook doesn't count), token refreshes, and the token, queue and local entity stores. Given the sync queue, outbound and inbound sync also show changes given up on after every retry, due changes nobody drained and leases nobody finished. `createCRMRuntime`, `getCRMAdapterForUser`, the outbound worker, the reconciler and the webhook receiver record what they do; `watchCRMAdapter` wraps an adapter built elsewhere. Each person connects their own CRM, so a refused token or missing permission warns; the CRM refusing the app's client ID and secret during a refresh fails at once. A person who never connected doesn't count. No message holds a contact, deal, person or token. `@absolutejs/health` is an optional peer.",
 					"kind": "added",
 					"summary": "Health checks for CRM APIs, outbound and inbound sync, connections and storage",

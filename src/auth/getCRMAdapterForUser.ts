@@ -1,14 +1,16 @@
 import {
   recordCRMFailure,
+  recordCRMProblem,
   recordCRMSuccess,
   refreshFailureKind,
   watchCRMAdapter,
   watchCRMCalls,
 } from "../healthLog";
-import type {
-  CRMTokenStore,
-  CRMTokenRecord,
-  CRMVendorTokenContext,
+import {
+  CRMRefreshLockTimeoutError,
+  type CRMTokenStore,
+  type CRMTokenRecord,
+  type CRMVendorTokenContext,
 } from "../stores";
 import type {
   CRMAdapter,
@@ -44,9 +46,49 @@ export type GetCRMAdapterForUserOptions = {
   now?: () => number;
 };
 
+export type ResolvedCRMAdapter = {
+  adapter: CRMAdapter;
+  /** The token the adapter was built with. */
+  record: CRMTokenRecord;
+};
+
+/* One refresh per connection at a time in this process, whichever runtime or
+ * caller asks, keyed by the store the caller passed. */
+const inFlight = new WeakMap<
+  CRMTokenStore,
+  Map<string, Promise<CRMTokenRecord>>
+>();
+
+const shareRefresh = (
+  store: CRMTokenStore,
+  key: string,
+  run: () => Promise<CRMTokenRecord>,
+) => {
+  const running =
+    inFlight.get(store) ?? new Map<string, Promise<CRMTokenRecord>>();
+  inFlight.set(store, running);
+  const existing = running.get(key);
+  if (existing) return existing;
+  const started = run().finally(() => {
+    running.delete(key);
+  });
+  running.set(key, started);
+  return started;
+};
+
 export const getCRMAdapterForUser = async (
   options: GetCRMAdapterForUserOptions,
-): Promise<CRMAdapter> => {
+): Promise<CRMAdapter> => (await resolveCRMAdapter(options)).adapter;
+
+/**
+ * Build a person's adapter, refreshing the token first when it is near its
+ * expiry or, with `refusedAccessToken`, when the CRM refused that token. The
+ * refresh holds the store's refresh lock and reads the token again under it,
+ * so a token another process already refreshed is used, not refreshed again.
+ */
+export const resolveCRMAdapter = async (
+  options: GetCRMAdapterForUserOptions & { refusedAccessToken?: string },
+): Promise<ResolvedCRMAdapter> => {
   const now = options.now ?? (() => Date.now());
   const skew = options.refreshSkewMs ?? 60_000;
   const factory = options.adapters[options.vendor];
@@ -62,42 +104,52 @@ export const getCRMAdapterForUser = async (
       `No token stored for user=${options.userId} vendor=${options.vendor}; complete OAuth flow first`,
     );
   }
-  let record: CRMTokenRecord = initial;
+  const refreshOAuth = options.refreshOAuth;
+  const wanted = (candidate: CRMTokenRecord) =>
+    refreshOAuth !== undefined &&
+    candidate.refreshToken !== undefined &&
+    (options.refusedAccessToken !== undefined
+      ? candidate.accessToken === options.refusedAccessToken
+      : candidate.expiresAt !== undefined &&
+        candidate.expiresAt - skew <= now());
 
-  const needsRefresh =
-    record.expiresAt !== undefined &&
-    record.expiresAt - skew <= now() &&
-    record.refreshToken !== undefined &&
-    options.refreshOAuth !== undefined;
-
-  if (needsRefresh && options.refreshOAuth && record.refreshToken) {
-    const refreshOAuth = options.refreshOAuth;
-    const current = record;
-    const refreshToken = record.refreshToken;
-    const key = `${options.vendor}:refresh`;
-    const refreshed = await (async () => {
-      try {
-        const next = await refreshOAuth({
-          currentRecord: current,
-          refreshToken,
-          vendor: options.vendor,
-        });
-        recordCRMSuccess("tokens", key);
-        return next;
-      } catch (error) {
-        recordCRMFailure("tokens", key, error, refreshFailureKind(error));
-        throw error;
+  const key = `${options.vendor}:refresh`;
+  const refresh = async (): Promise<CRMTokenRecord> => {
+    const latest =
+      (await tokenStore.get(options.userId, options.vendor)) ?? initial;
+    if (!refreshOAuth || !latest.refreshToken || !wanted(latest)) return latest;
+    let refreshed: CRMRefreshedToken;
+    try {
+      refreshed = await refreshOAuth({
+        currentRecord: latest,
+        refreshToken: latest.refreshToken,
+        vendor: options.vendor,
+      });
+      // Saving a refresh without a token would break the connection.
+      const accessToken: unknown = refreshed.accessToken;
+      if (typeof accessToken !== "string" || accessToken === "") {
+        recordCRMProblem("tokens", key, "invalid");
+        throw new CRMRefreshFailure(
+          new Error(
+            `The ${options.vendor} refresh answered without an access token; the stored token is kept`,
+          ),
+        );
       }
-    })();
+      recordCRMSuccess("tokens", key);
+    } catch (error) {
+      if (error instanceof CRMRefreshFailure) throw error;
+      recordCRMFailure("tokens", key, error, refreshFailureKind(error));
+      throw new CRMRefreshFailure(error);
+    }
     const mergedContext: CRMVendorTokenContext | undefined =
-      refreshed.context || record.context
+      refreshed.context || latest.context
         ? {
-            ...(record.context ?? {}),
+            ...(latest.context ?? {}),
             ...(refreshed.context ?? {}),
           }
         : undefined;
-    record = {
-      ...record,
+    const next: CRMTokenRecord = {
+      ...latest,
       accessToken: refreshed.accessToken,
       updatedAt: now(),
       ...(mergedContext !== undefined ? { context: mergedContext } : {}),
@@ -108,7 +160,32 @@ export const getCRMAdapterForUser = async (
         ? { expiresAt: refreshed.expiresAt }
         : {}),
     };
-    await tokenStore.put(record);
+    await tokenStore.put(next);
+    return next;
+  };
+
+  let record: CRMTokenRecord = initial;
+  if (wanted(initial)) {
+    // The lock is the caller's store itself, so taking it isn't recorded as
+    // a store call; a refresh failing under it is recorded once, as a refresh.
+    const lock = options.tokenStore.withRefreshLock?.bind(options.tokenStore);
+    try {
+      record = await shareRefresh(
+        options.tokenStore,
+        `${options.userId}::${options.vendor}`,
+        () =>
+          lock ? lock(options.userId, options.vendor, refresh) : refresh(),
+      );
+    } catch (error) {
+      if (error instanceof CRMRefreshFailure) throw error.cause;
+      recordCRMFailure(
+        "tokens",
+        `${options.vendor}:lock`,
+        error,
+        error instanceof CRMRefreshLockTimeoutError ? "timeout" : undefined,
+      );
+      throw error;
+    }
   }
 
   const factoryInput: CRMAdapterFactoryInput = {
@@ -154,5 +231,14 @@ export const getCRMAdapterForUser = async (
       ? { subAccountId: record.context.subAccountId }
       : {}),
   };
-  return watchCRMAdapter(await factory(factoryInput));
+  return { adapter: watchCRMAdapter(await factory(factoryInput)), record };
 };
+
+/* Carries a refresh's own error past the lock, so it isn't recorded twice. */
+class CRMRefreshFailure extends Error {
+  override readonly cause: unknown;
+  constructor(cause: unknown) {
+    super("CRM token refresh failed");
+    this.cause = cause;
+  }
+}
