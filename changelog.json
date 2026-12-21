@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "Health watching no longer breaks frozen dependencies: a store passed through Object.freeze threw a TypeError on its first method call once wrapped, because a proxy must return a frozen object's methods unchanged. The watcher now stands on an object that inherits from the dependency"
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.0.10-alpha.18"
+		},
+		{
+			"changes": [
+				{
 					"detail": "Processes starting at once against a fresh database (two app servers booting on a new deploy) could crash one of them while the Postgres token store, sync queue or local entity store created its tables: Postgres reports a duplicate key in its catalog when two `CREATE TABLE IF NOT EXISTS` run together. A setup statement that loses that race now runs again, waits for the winner and finds the table there.",
 					"kind": "fixed",
 					"summary": "Postgres stores no longer crash when processes create their tables at once",
