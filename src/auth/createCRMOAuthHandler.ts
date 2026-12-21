@@ -1,3 +1,8 @@
+import {
+  recordCRMProblem,
+  recordCRMSuccess,
+  watchCRMCalls,
+} from "../healthLog";
 import type { CRMTokenRecord, CRMTokenStore } from "../stores";
 import type { CRMVendor } from "../types";
 import {
@@ -49,14 +54,33 @@ export const createCRMOAuthHandler = (
     return override ?? DEFAULT_CRM_CONTEXT_EXTRACTORS[vendor];
   };
 
+  // The store and each connection saved are recorded for
+  // `@absolutejs/crm/health`.
+  const tokenStore = watchCRMCalls("storage", "tokens", options.tokenStore);
+
   const persist = async (
     input: CRMOAuthPersistInput,
   ): Promise<CRMTokenRecord> => {
     const at = now();
-    const context = extractorFor(input.vendor)({
-      profile: input.profile ?? {},
-      tokenResponse: input.tokenResponse,
-    });
+    const key = `${input.vendor}:connect`;
+    // A connection saved without a token would fail every call after it.
+    const accessToken: unknown = input.tokenResponse.access_token;
+    if (typeof accessToken !== "string" || accessToken === "") {
+      recordCRMProblem("tokens", key, "invalid");
+      throw new Error(
+        `The ${input.vendor} token response has no access_token, so the connection can't be saved`,
+      );
+    }
+    let context: ReturnType<CRMOAuthContextExtractor>;
+    try {
+      context = extractorFor(input.vendor)({
+        profile: input.profile ?? {},
+        tokenResponse: input.tokenResponse,
+      });
+    } catch (error) {
+      recordCRMProblem("tokens", key, "invalid");
+      throw error;
+    }
     const record: CRMTokenRecord = {
       accessToken: input.tokenResponse.access_token,
       createdAt: at,
@@ -76,7 +100,8 @@ export const createCRMOAuthHandler = (
           : {}),
       ...(Object.keys(context).length > 0 ? { context } : {}),
     };
-    await options.tokenStore.put(record);
+    await tokenStore.put(record);
+    recordCRMSuccess("tokens", key);
     return record;
   };
 

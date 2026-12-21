@@ -5,6 +5,7 @@ import type {
   CRMSyncJobStatus,
   CRMSyncQueue,
 } from "./index";
+import { fromJsonb } from "../stores/jsonb";
 
 export type CreatePostgresCRMSyncQueueOptions = {
   query: PostgresQueryRunner;
@@ -93,7 +94,7 @@ const rowToJob = (row: JobRow): CRMSyncJob => {
     ...(row.last_error !== null ? { lastError: row.last_error } : {}),
     maxAttempts: row.max_attempts,
     notBeforeMs: Number(row.not_before_ms),
-    payload: row.payload_json,
+    payload: fromJsonb<CRMSyncJob["payload"]>(row.payload_json),
     ...(row.result_entity_id !== null
       ? { resultEntityId: row.result_entity_id }
       : {}),
@@ -186,7 +187,7 @@ export const createPostgresCRMSyncQueue = async (
         `INSERT INTO ${jobs}
          (id, user_id, vendor, kind, idempotency_key, payload_json, status,
           attempts, max_attempts, not_before_ms, enqueued_at_ms)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11)`,
+         VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7, $8, $9, $10, $11)`,
         [
           job.id,
           job.userId,
@@ -270,7 +271,7 @@ export const createPostgresCRMSyncQueue = async (
         `INSERT INTO ${changes}
          (id, vendor, user_id, entity_type, entity_id, op, payload_json,
           received_at_ms, signed_payload)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, $9)
          ON CONFLICT (id) DO NOTHING`,
         [
           event.id,

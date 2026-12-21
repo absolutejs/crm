@@ -1,5 +1,9 @@
 import type { CRMVendor } from "../types";
 import type { CRMTokenRecord, CRMTokenStore } from "./index";
+import {
+  createLeaseRefreshLock,
+  type CRMRefreshLockOptions,
+} from "./refreshLock";
 
 export type SqliteLikeDatabase = {
   prepare(sql: string): SqliteLikeStatement;
@@ -15,6 +19,8 @@ export type SqliteLikeStatement = {
 export type CreateSqliteCRMTokenStoreOptions = {
   db: SqliteLikeDatabase;
   tableName?: string;
+  /** The refresh lock's lease, kept in `<tableName>_locks`. */
+  refreshLock?: CRMRefreshLockOptions;
 };
 
 const ensureSchema = (db: SqliteLikeDatabase, table: string) => {
@@ -28,6 +34,11 @@ const ensureSchema = (db: SqliteLikeDatabase, table: string) => {
       PRIMARY KEY (user_id, vendor)
     );
     CREATE INDEX IF NOT EXISTS idx_${table}_vendor ON ${table}(vendor);
+    CREATE TABLE IF NOT EXISTS ${table}_locks (
+      lock_key TEXT PRIMARY KEY,
+      holder TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
   `);
 };
 
@@ -58,6 +69,34 @@ export const createSqliteCRMTokenStore = (
   const listUsersStmt = options.db.prepare(
     `SELECT user_id FROM ${table} WHERE vendor = ?`,
   );
+  // Taking a free or expired lease is one atomic upsert: the row comes back
+  // only when this holder got it.
+  const acquireStmt = options.db.prepare(
+    `INSERT INTO ${table}_locks (lock_key, holder, expires_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(lock_key) DO UPDATE SET
+       holder = excluded.holder,
+       expires_at = excluded.expires_at
+     WHERE ${table}_locks.expires_at <= ?
+     RETURNING holder`,
+  );
+  const releaseStmt = options.db.prepare(
+    `DELETE FROM ${table}_locks WHERE lock_key = ? AND holder = ?`,
+  );
+  const withRefreshLock = createLeaseRefreshLock(
+    {
+      async acquire(key, holder, ttlMs) {
+        const now = Date.now();
+        const row = acquireStmt.get(key, holder, now + ttlMs, now) as
+          { holder: string } | null | undefined;
+        return row?.holder === holder;
+      },
+      async release(key, holder) {
+        releaseStmt.run(key, holder);
+      },
+    },
+    options.refreshLock,
+  );
 
   return {
     async get(userId, vendor) {
@@ -86,5 +125,6 @@ export const createSqliteCRMTokenStore = (
       const result = deleteStmt.run(userId, vendor) as { changes?: number };
       return (result.changes ?? 0) > 0;
     },
+    withRefreshLock,
   };
 };

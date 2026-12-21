@@ -278,7 +278,7 @@ describe("CRM health", () => {
     const refused = await run("crm_tokens");
     expect(refused.status).toBe("fail");
     expect(refused.message).toBe(
-      "Refreshing a CRM connection failed: the CRM refuses the app's client ID and secret, so no connection can refresh",
+      "Saving or refreshing a CRM connection failed: the CRM refuses the app's client ID and secret, so no connection can refresh",
     );
   });
 
