@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Ship offline crm diagnostics through the ./diagnostics export for Doctor 0.147.0 and later."
+				}
+			],
+			"date": "2026-12-29",
+			"version": "0.0.10-alpha.19"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Health watching no longer breaks frozen dependencies: a store passed through Object.freeze threw a TypeError on its first method call once wrapped, because a proxy must return a frozen object's methods unchanged. The watcher now stands on an object that inherits from the dependency"
 				}

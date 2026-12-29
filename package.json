@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/crm",
-  "version": "0.0.10-alpha.18",
+  "version": "0.0.10-alpha.19",
   "description": "Multi-vendor CRM adapter framework for AbsoluteJS",
   "repository": {
     "type": "git",
@@ -20,7 +20,8 @@
     "LICENSE",
     "README.md",
     "changelog.json",
-    "dist"
+    "dist",
+    "diagnostics.mjs"
   ],
   "exports": {
     ".": {
@@ -36,7 +37,8 @@
       "import": "./dist/manifest.js",
       "default": "./dist/manifest.js"
     },
-    "./manifest.json": "./dist/manifest.json"
+    "./manifest.json": "./dist/manifest.json",
+    "./diagnostics": "./diagnostics.mjs"
   },
   "scripts": {
     "build": "rm -rf dist && bun build src/index.ts src/health.ts src/manifest.ts --root ./src --outdir dist --target=bun --external @absolutejs/manifest --external '@absolutejs/manifest/*' --external @absolutejs/voice --external '@absolutejs/voice/*' --external @hubspot/api-client --external '@hubspot/api-client/*' --external @mondaydotcomorg/api --external '@mondaydotcomorg/api/*' --external typebox --external 'typebox/*' --external jsforce --external 'jsforce/*' && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
@@ -95,7 +97,9 @@
     "typebox": "^1.4.8"
   },
   "absolutejs": {
-    "manifestContract": 2
+    "manifestContract": 2,
+    "doctorContract": 1,
+    "doctorHostChecks": true
   },
   "publishConfig": {
     "access": "public"
